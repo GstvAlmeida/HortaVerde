@@ -11,6 +11,7 @@ include: package:flutter_lints/flutter.yaml
 
 analyzer:
   exclude:
+    - horta/** # Projeto de exemplo independente, com seu próprio pubspec.
     - build/**
     - android/**
     - ios/**

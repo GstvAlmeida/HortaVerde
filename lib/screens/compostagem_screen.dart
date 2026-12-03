@@ -3,6 +3,81 @@ import 'package:flutter/material.dart';
 import '../models/compostagem.dart';
 import '../services/compostagem_service.dart';
 
+const _origensCompostagem = [
+  'Restaurante Universitário (RU)',
+  'Laboratório (LAB/Técnica)',
+  'Borra de café',
+  'Poda da horta',
+  'Não informado',
+];
+
+const _materiaisSugeridos = [
+  'Cascas de frutas',
+  'Casca de macaxeira',
+  'Restos de hortaliças',
+  'Cascas de chuchu e cebola',
+  'Borra de café e poda',
+];
+
+class _InfoStatusCompostagem {
+  const _InfoStatusCompostagem({
+    required this.pronta,
+    required this.baiaKey,
+    this.detalhes,
+  });
+
+  final bool pronta;
+  final String baiaKey;
+  final String? detalhes;
+}
+
+_InfoStatusCompostagem _parseStatus(String status) {
+  final partes = status.split('::');
+  final base = partes.first;
+  final pronta = base.startsWith('pronta');
+  final match = RegExp(r'baia_([1-4])').firstMatch(base);
+  final baiaKey = match != null ? 'baia_${match.group(1)}' : 'baia_1';
+  final detalhes = partes.length > 1 && partes.sublist(1).join('::').trim().isNotEmpty
+      ? partes.sublist(1).join('::').trim()
+      : null;
+  return _InfoStatusCompostagem(
+    pronta: pronta,
+    baiaKey: baiaKey,
+    detalhes: detalhes,
+  );
+}
+
+String _codificarStatus({
+  required bool pronta,
+  required String baiaKey,
+  String? detalhes,
+}) {
+  final base = '${pronta ? 'pronta' : 'em_andamento'}:$baiaKey';
+  if (detalhes == null || detalhes.trim().isEmpty) return base;
+  return '$base::${detalhes.trim()}';
+}
+
+String _rotuloBaia(String baiaKey) => 'Baia ${baiaKey.split('_').last}';
+
+String _montarDetalhes({
+  required String origem,
+  required String material,
+  required String obsLivre,
+  String? detalhesAnteriores,
+}) {
+  final partes = <String>[];
+  if (origem.trim().isNotEmpty) partes.add('Origem: ${origem.trim()}');
+  if (material.trim().isNotEmpty) partes.add('Material: ${material.trim()}');
+  if (obsLivre.trim().isNotEmpty) partes.add('Obs: ${obsLivre.trim()}');
+
+  final atual = partes.join(' | ');
+  if (detalhesAnteriores == null || detalhesAnteriores.trim().isEmpty) {
+    return atual;
+  }
+  if (atual.isEmpty) return detalhesAnteriores.trim();
+  return '${detalhesAnteriores.trim()} || $atual';
+}
+
 class CompostagemScreen extends StatefulWidget {
   const CompostagemScreen({super.key, this.acaoDaConta});
 
@@ -22,11 +97,18 @@ class _CompostagemScreenState extends State<CompostagemScreen> {
     });
   }
 
-  Future<void> _novoLote() async {
+  Future<void> _registrarNaBaia({
+    required List<Compostagem> lotesAtuais,
+    String? baiaInicial,
+  }) async {
     final alterou = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => _DialogoNovaCompostagem(service: _service),
+      builder: (_) => _DialogoCompostagemBaia(
+        service: _service,
+        lotesAtuais: lotesAtuais,
+        baiaInicial: baiaInicial ?? 'baia_1',
+      ),
     );
     if (alterou == true && mounted) _recarregar();
   }
@@ -47,8 +129,8 @@ class _CompostagemScreenState extends State<CompostagemScreen> {
     final confirmar = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Excluir compostagem'),
-        content: Text('Excluir o lote #${lote.idCompostagem}?'),
+        title: const Text('Excluir registro'),
+        content: Text('Excluir o registro #${lote.idCompostagem} de compostagem?'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -70,15 +152,15 @@ class _CompostagemScreenState extends State<CompostagemScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Compostagem'),
+        title: const Text('Compostagem (4 Baias)'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
           IconButton(
-            tooltip: 'Atualizar lotes',
+            tooltip: 'Atualizar baias',
             onPressed: _recarregar,
             icon: const Icon(Icons.refresh),
           ),
-          if (widget.acaoDaConta != null) widget.acaoDaConta!,
+          ?widget.acaoDaConta,
         ],
       ),
       body: FutureBuilder<List<Compostagem>>(
@@ -102,67 +184,181 @@ class _CompostagemScreenState extends State<CompostagemScreen> {
             );
           }
           final lista = snapshot.requireData;
-          if (lista.isEmpty) {
-            return const Center(child: Text('Nenhum lote de compostagem registrado.'));
-          }
-          return ListView.builder(
-            itemCount: lista.length,
-            itemBuilder: (context, index) {
-              final c = lista[index];
-              final pronta = c.status == 'pronta';
-              return ListTile(
-                leading: Icon(
-                  pronta ? Icons.check_circle : Icons.autorenew,
-                  color: pronta ? Colors.green : Colors.orange,
-                ),
-                title: Text('Lote #${c.idCompostagem} • ${c.pesoTotal} kg'),
-                subtitle: Text(
-                  'Início: ${c.dataInicio} • Status: ${c.status}'
-                  '${c.dataPronta != null ? ' (${c.dataPronta})' : ''}',
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (!pronta)
-                      FilledButton.tonal(
-                        onPressed: () => _concluirLote(c),
-                        child: const Text('Concluir'),
+          return ListView(
+            padding: const EdgeInsets.all(12),
+            children: [
+              GridView.count(
+                crossAxisCount: 2,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                crossAxisSpacing: 8,
+                mainAxisSpacing: 8,
+                childAspectRatio: 1.25,
+                children: List.generate(4, (i) {
+                  final baiaKey = 'baia_${i + 1}';
+                  Compostagem? ativoNaBaia;
+                  _InfoStatusCompostagem? infoAtivo;
+                  for (final c in lista) {
+                    final info = _parseStatus(c.status);
+                    if (!info.pronta && info.baiaKey == baiaKey) {
+                      ativoNaBaia = c;
+                      infoAtivo = info;
+                      break;
+                    }
+                  }
+                  final detalhesAtivo = infoAtivo?.detalhes;
+                  return Card(
+                    child: Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            _rotuloBaia(baiaKey),
+                            style: Theme.of(context).textTheme.titleSmall,
+                          ),
+                          Text(
+                            ativoNaBaia != null
+                                ? 'Início: ${ativoNaBaia.dataInicio} • ${ativoNaBaia.pesoTotal} kg'
+                                    '${detalhesAtivo != null ? '\n$detalhesAtivo' : ''}'
+                                : 'Sem composto ativo',
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                          Wrap(
+                            alignment: WrapAlignment.end,
+                            spacing: 4,
+                            children: [
+                              TextButton(
+                                onPressed: () => _registrarNaBaia(
+                                  lotesAtuais: lista,
+                                  baiaInicial: baiaKey,
+                                ),
+                                child: Text(
+                                  ativoNaBaia != null ? 'Somar kg' : 'Iniciar',
+                                ),
+                              ),
+                              if (ativoNaBaia != null)
+                                TextButton(
+                                  onPressed: () => _concluirLote(ativoNaBaia!),
+                                  child: const Text('Pronta'),
+                                ),
+                            ],
+                          ),
+                        ],
                       ),
-                    IconButton(
-                      tooltip: 'Excluir lote',
-                      onPressed: () => _excluir(c),
-                      icon: const Icon(Icons.delete_outline),
                     ),
-                  ],
-                ),
-              );
-            },
+                  );
+                }),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                'Registros por baia (início, detalhes e conclusão)',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 8),
+              if (lista.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Center(child: Text('Nenhuma compostagem registrada.')),
+                )
+              else
+                ...lista.map((c) {
+                  final info = _parseStatus(c.status);
+                  final baiaNome = _rotuloBaia(info.baiaKey);
+                  final detalhesObs =
+                      info.detalhes != null ? '\n${info.detalhes}' : '';
+                  return ListTile(
+                    leading: Icon(
+                      info.pronta ? Icons.check_circle : Icons.autorenew,
+                      color: info.pronta ? Colors.green : Colors.orange,
+                    ),
+                    title: Text('$baiaNome • ${c.pesoTotal} kg'),
+                    subtitle: Text(
+                      'Início: ${c.dataInicio} • '
+                      '${info.pronta ? 'Pronta em: ${c.dataPronta ?? '-'}' : 'Em andamento'}'
+                      '$detalhesObs',
+                    ),
+                    isThreeLine: detalhesObs.isNotEmpty,
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!info.pronta)
+                          FilledButton.tonal(
+                            onPressed: () => _concluirLote(c),
+                            child: const Text('Pronta'),
+                          ),
+                        IconButton(
+                          tooltip: 'Excluir registro',
+                          onPressed: () => _excluir(c),
+                          icon: const Icon(Icons.delete_outline),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+            ],
           );
         },
       ),
       floatingActionButton: FloatingActionButton(
-        tooltip: 'Iniciar lote de compostagem',
-        onPressed: _novoLote,
+        tooltip: 'Registrar ou somar composto em uma baia',
+        onPressed: () async {
+          final atuais = await _lotes;
+          if (mounted) {
+            await _registrarNaBaia(lotesAtuais: atuais);
+          }
+        },
         child: const Icon(Icons.add),
       ),
     );
   }
 }
 
-class _DialogoNovaCompostagem extends StatefulWidget {
-  const _DialogoNovaCompostagem({required this.service});
+class _DialogoCompostagemBaia extends StatefulWidget {
+  const _DialogoCompostagemBaia({
+    required this.service,
+    required this.lotesAtuais,
+    required this.baiaInicial,
+  });
 
   final CompostagemService service;
+  final List<Compostagem> lotesAtuais;
+  final String baiaInicial;
 
   @override
-  State<_DialogoNovaCompostagem> createState() => _DialogoNovaCompostagemState();
+  State<_DialogoCompostagemBaia> createState() => _DialogoCompostagemBaiaState();
 }
 
-class _DialogoNovaCompostagemState extends State<_DialogoNovaCompostagem> {
+class _DialogoCompostagemBaiaState extends State<_DialogoCompostagemBaia> {
   final _form = GlobalKey<FormState>();
-  String _peso = '0';
+  final _materialCtrl = TextEditingController();
+  late String _baiaSelecionada = widget.baiaInicial;
+  String _origemSelecionada = _origensCompostagem.first;
+  String _peso = '';
+  String _obsLivre = '';
+  late final String _dataInicio =
+      DateTime.now().toIso8601String().split('T').first;
   bool _enviando = false;
   String? _erro;
+
+  @override
+  void dispose() {
+    _materialCtrl.dispose();
+    super.dispose();
+  }
+
+  Compostagem? _loteAtivoDaBaia(String baiaKey) {
+    for (final c in widget.lotesAtuais) {
+      final info = _parseStatus(c.status);
+      if (!info.pronta && info.baiaKey == baiaKey) {
+        return c;
+      }
+    }
+    return null;
+  }
 
   Future<void> _confirmar() async {
     if (_enviando || !_form.currentState!.validate()) return;
@@ -170,17 +366,47 @@ class _DialogoNovaCompostagemState extends State<_DialogoNovaCompostagem> {
       _enviando = true;
       _erro = null;
     });
-    final peso = double.parse(_peso.trim().replaceAll(',', '.'));
-    final hoje = DateTime.now().toIso8601String().split('T').first;
+    final pesoNovo = double.parse(_peso.trim().replaceAll(',', '.'));
+    final ativo = _loteAtivoDaBaia(_baiaSelecionada);
+    final detalhesAnteriores =
+        ativo != null ? _parseStatus(ativo.status).detalhes : null;
+    final detalhesFormatados = _montarDetalhes(
+      origem: _origemSelecionada,
+      material: _materialCtrl.text,
+      obsLivre: _obsLivre,
+      detalhesAnteriores: detalhesAnteriores,
+    );
+    final statusCodificado = _codificarStatus(
+      pronta: false,
+      baiaKey: _baiaSelecionada,
+      detalhes: detalhesFormatados,
+    );
+
     try {
-      await widget.service.adicionar(
-        Compostagem(dataInicio: hoje, pesoTotal: peso),
-      );
+      if (ativo != null) {
+        await widget.service.atualizar(
+          Compostagem(
+            idCompostagem: ativo.idCompostagem,
+            dataInicio: ativo.dataInicio,
+            dataPronta: ativo.dataPronta,
+            status: statusCodificado,
+            pesoTotal: ativo.pesoTotal + pesoNovo,
+          ),
+        );
+      } else {
+        await widget.service.adicionar(
+          Compostagem(
+            dataInicio: _dataInicio,
+            status: statusCodificado,
+            pesoTotal: pesoNovo,
+          ),
+        );
+      }
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _enviando = false;
-        _erro = 'Não foi possível iniciar o lote.';
+        _erro = 'Não foi possível salvar na ${_rotuloBaia(_baiaSelecionada)}.';
       });
       return;
     }
@@ -189,27 +415,103 @@ class _DialogoNovaCompostagemState extends State<_DialogoNovaCompostagem> {
 
   @override
   Widget build(BuildContext context) {
+    final ativo = _loteAtivoDaBaia(_baiaSelecionada);
+    final materialAtual = _materialCtrl.text.trim();
     return PopScope(
       canPop: !_enviando,
       child: AlertDialog(
         scrollable: true,
-        title: const Text('Iniciar compostagem'),
+        title: Text(
+          ativo != null
+              ? 'Somar na ${_rotuloBaia(_baiaSelecionada)}'
+              : 'Iniciar ${_rotuloBaia(_baiaSelecionada)}',
+        ),
         content: Form(
           key: _form,
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              DropdownButtonFormField<String>(
+                initialValue: _baiaSelecionada,
+                decoration: const InputDecoration(labelText: 'Baia de destino'),
+                items: const [
+                  DropdownMenuItem(value: 'baia_1', child: Text('Baia 1')),
+                  DropdownMenuItem(value: 'baia_2', child: Text('Baia 2')),
+                  DropdownMenuItem(value: 'baia_3', child: Text('Baia 3')),
+                  DropdownMenuItem(value: 'baia_4', child: Text('Baia 4')),
+                ],
+                onChanged: _enviando
+                    ? null
+                    : (v) {
+                        if (v != null) {
+                          setState(() => _baiaSelecionada = v);
+                        }
+                      },
+              ),
+              const SizedBox(height: 8),
+              DropdownButtonFormField<String>(
+                initialValue: _origemSelecionada,
+                decoration: const InputDecoration(labelText: 'Origem do resíduo'),
+                items: _origensCompostagem
+                    .map((o) => DropdownMenuItem(value: o, child: Text(o)))
+                    .toList(),
+                onChanged: _enviando
+                    ? null
+                    : (v) {
+                        if (v != null) {
+                          setState(() => _origemSelecionada = v);
+                        }
+                      },
+              ),
               TextFormField(
-                initialValue: _peso,
                 enabled: !_enviando,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'Peso inicial (kg)'),
+                decoration: InputDecoration(
+                  labelText: ativo != null ? 'Peso a somar (kg)' : 'Peso inicial (kg)',
+                ),
                 onChanged: (v) => _peso = v,
                 validator: (v) {
                   final n = double.tryParse((v ?? '').trim().replaceAll(',', '.'));
-                  if (n == null || n < 0) return 'Informe um peso >= 0.';
+                  if (n == null || n <= 0) return 'Informe um peso > 0.';
                   return null;
                 },
+              ),
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _materialCtrl,
+                enabled: !_enviando,
+                decoration: const InputDecoration(
+                  labelText: 'Material predominante',
+                  hintText: 'Ex.: Cascas de frutas, casca de macaxeira',
+                ),
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: _materiaisSugeridos
+                    .map((m) => ChoiceChip(
+                          label: Text(m),
+                          selected: materialAtual == m,
+                          onSelected: _enviando
+                              ? null
+                              : (_) => setState(() => _materialCtrl.text = m),
+                        ))
+                    .toList(),
+              ),
+              TextFormField(
+                enabled: !_enviando,
+                decoration: const InputDecoration(labelText: 'Observação (opcional)'),
+                onChanged: (v) => _obsLivre = v,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                ativo != null
+                    ? 'Já em andamento: ${ativo.pesoTotal} kg (início ${ativo.dataInicio})'
+                    : 'Novo lote • Data de início: $_dataInicio',
+                style: Theme.of(context).textTheme.bodySmall,
               ),
               if (_erro != null)
                 Padding(
@@ -229,7 +531,7 @@ class _DialogoNovaCompostagemState extends State<_DialogoNovaCompostagem> {
           ),
           FilledButton(
             onPressed: _enviando ? null : _confirmar,
-            child: const Text('Iniciar'),
+            child: Text(ativo != null ? 'Somar' : 'Iniciar'),
           ),
         ],
       ),
@@ -257,6 +559,18 @@ class _DialogoConcluirCompostagemState extends State<_DialogoConcluirCompostagem
   bool _enviando = false;
   String? _erro;
 
+  double? _pesoDigitado() {
+    return double.tryParse(_peso.trim().replaceAll(',', '.'));
+  }
+
+  String? _taxaConversaoTexto() {
+    final entrada = widget.compostagem.pesoTotal;
+    final saida = _pesoDigitado();
+    if (entrada <= 0 || saida == null || saida < 0) return null;
+    final taxa = (saida / entrada) * 100;
+    return 'Taxa de conversão: ${taxa.toStringAsFixed(1)}% (entrada: ${entrada.toStringAsFixed(1)} kg)';
+  }
+
   Future<void> _confirmar() async {
     if (_enviando || !_form.currentState!.validate()) return;
     setState(() {
@@ -264,13 +578,38 @@ class _DialogoConcluirCompostagemState extends State<_DialogoConcluirCompostagem
       _erro = null;
     });
     final pesoFinal = double.parse(_peso.trim().replaceAll(',', '.'));
+    final info = _parseStatus(widget.compostagem.status);
+    final taxaPct = widget.compostagem.pesoTotal > 0
+        ? ((pesoFinal / widget.compostagem.pesoTotal) * 100).toStringAsFixed(1)
+        : null;
+    final detalhesComTaxa = taxaPct != null
+        ? _montarDetalhes(
+            origem: '',
+            material: '',
+            obsLivre: 'Conversão: $taxaPct%',
+            detalhesAnteriores: info.detalhes,
+          )
+        : info.detalhes;
+    final hoje = DateTime.now().toIso8601String().split('T').first;
     try {
-      await widget.service.concluir(widget.compostagem.idCompostagem!, pesoFinal);
+      await widget.service.atualizar(
+        Compostagem(
+          idCompostagem: widget.compostagem.idCompostagem,
+          dataInicio: widget.compostagem.dataInicio,
+          dataPronta: hoje,
+          status: _codificarStatus(
+            pronta: true,
+            baiaKey: info.baiaKey,
+            detalhes: detalhesComTaxa,
+          ),
+          pesoTotal: pesoFinal,
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _enviando = false;
-        _erro = 'Não foi possível concluir o lote.';
+        _erro = 'Não foi possível marcar como pronta.';
       });
       return;
     }
@@ -279,28 +618,46 @@ class _DialogoConcluirCompostagemState extends State<_DialogoConcluirCompostagem
 
   @override
   Widget build(BuildContext context) {
+    final info = _parseStatus(widget.compostagem.status);
+    final baiaNome = _rotuloBaia(info.baiaKey);
+    final taxaTexto = _taxaConversaoTexto();
     return PopScope(
       canPop: !_enviando,
       child: AlertDialog(
         scrollable: true,
-        title: Text('Concluir lote #${widget.compostagem.idCompostagem}'),
+        title: Text('$baiaNome pronta'),
         content: Form(
           key: _form,
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Text('Iniciada em: ${widget.compostagem.dataInicio}'),
+              const SizedBox(height: 4),
+              Text('Peso registrado na baia: ${widget.compostagem.pesoTotal} kg'),
               TextFormField(
                 initialValue: _peso,
                 enabled: !_enviando,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'Peso final pronto (kg)'),
-                onChanged: (v) => _peso = v,
+                decoration: const InputDecoration(labelText: 'Peso pronto (kg)'),
+                onChanged: (v) => setState(() => _peso = v),
                 validator: (v) {
                   final n = double.tryParse((v ?? '').trim().replaceAll(',', '.'));
                   if (n == null || n < 0) return 'Informe um peso >= 0.';
+                  if (n > widget.compostagem.pesoTotal) {
+                    return 'Saída (${n.toStringAsFixed(1)} kg) não pode exceder a entrada (${widget.compostagem.pesoTotal.toStringAsFixed(1)} kg).';
+                  }
                   return null;
                 },
               ),
+              if (taxaTexto != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    taxaTexto,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
               if (_erro != null)
                 Padding(
                   padding: const EdgeInsets.only(top: 12),
@@ -319,7 +676,7 @@ class _DialogoConcluirCompostagemState extends State<_DialogoConcluirCompostagem
           ),
           FilledButton(
             onPressed: _enviando ? null : _confirmar,
-            child: const Text('Concluir'),
+            child: const Text('Marcar pronta'),
           ),
         ],
       ),

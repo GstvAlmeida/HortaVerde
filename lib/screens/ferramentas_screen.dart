@@ -22,6 +22,14 @@ class _FerramentasScreenState extends State<FerramentasScreen> {
     });
   }
 
+  Future<void> _ajustarFaltante(Ferramenta ferramenta, int delta) async {
+    final novoFaltante = (ferramenta.quantidadeFaltante + delta)
+        .clamp(0, ferramenta.quantidadeTotal);
+    if (novoFaltante == ferramenta.quantidadeFaltante) return;
+    await _service.atualizarFaltante(ferramenta.idFerramenta!, novoFaltante);
+    if (mounted) _recarregar();
+  }
+
   Future<void> _abrirDialogo({Ferramenta? ferramenta, bool excluir = false}) async {
     final alterou = await showDialog<bool>(
       context: context,
@@ -39,7 +47,7 @@ class _FerramentasScreenState extends State<FerramentasScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Ferramentas'),
+        title: const Text('Ferramentas (Faltantes)'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
         actions: [
           IconButton(
@@ -78,6 +86,8 @@ class _FerramentasScreenState extends State<FerramentasScreen> {
             itemCount: lista.length,
             itemBuilder: (context, index) {
               final f = lista[index];
+              final presentes = (f.quantidadeTotal - f.quantidadeFaltante)
+                  .clamp(0, f.quantidadeTotal);
               return ListTile(
                 leading: Icon(
                   Icons.handyman,
@@ -85,7 +95,8 @@ class _FerramentasScreenState extends State<FerramentasScreen> {
                 ),
                 title: Text(f.nome),
                 subtitle: Text(
-                  'Total: ${f.quantidadeTotal} • Faltantes: ${f.quantidadeFaltante}'
+                  'Faltantes: ${f.quantidadeFaltante} de ${f.quantidadeTotal} '
+                  '(Presentes: $presentes)'
                   '${f.descricao != null && f.descricao!.isNotEmpty ? '\n${f.descricao}' : ''}',
                 ),
                 isThreeLine: f.descricao != null && f.descricao!.isNotEmpty,
@@ -93,12 +104,26 @@ class _FerramentasScreenState extends State<FerramentasScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     IconButton(
-                      tooltip: 'Editar ${f.nome}',
+                      tooltip: 'Diminuir faltante',
+                      onPressed: f.quantidadeFaltante > 0
+                          ? () => _ajustarFaltante(f, -1)
+                          : null,
+                      icon: const Icon(Icons.remove_circle_outline),
+                    ),
+                    IconButton(
+                      tooltip: 'Aumentar faltante',
+                      onPressed: f.quantidadeFaltante < f.quantidadeTotal
+                          ? () => _ajustarFaltante(f, 1)
+                          : null,
+                      icon: const Icon(Icons.add_circle_outline),
+                    ),
+                    IconButton(
+                      tooltip: 'Editar quantidades e dados',
                       onPressed: () => _abrirDialogo(ferramenta: f),
                       icon: const Icon(Icons.edit_outlined),
                     ),
                     IconButton(
-                      tooltip: 'Excluir ${f.nome}',
+                      tooltip: 'Excluir ferramenta',
                       onPressed: () => _abrirDialogo(ferramenta: f, excluir: true),
                       icon: const Icon(Icons.delete_outline),
                     ),
@@ -196,7 +221,7 @@ class _DialogoFerramentaState extends State<_DialogoFerramenta> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (widget.excluir)
-              Text('Excluir “${item!.nome}” do inventário?')
+              Text('Excluir “${item!.nome}” do controle?')
             else
               Form(
                 key: _form,
@@ -206,7 +231,7 @@ class _DialogoFerramentaState extends State<_DialogoFerramenta> {
                     TextFormField(
                       initialValue: item?.nome,
                       enabled: !_enviando,
-                      decoration: const InputDecoration(labelText: 'Nome'),
+                      decoration: const InputDecoration(labelText: 'Nome / Tipo'),
                       onChanged: (v) => _nome = v,
                       validator: (v) =>
                           (v ?? '').trim().isEmpty ? 'Informe o nome.' : null,
@@ -214,20 +239,8 @@ class _DialogoFerramentaState extends State<_DialogoFerramenta> {
                     TextFormField(
                       initialValue: item?.descricao,
                       enabled: !_enviando,
-                      decoration: const InputDecoration(labelText: 'Descrição'),
+                      decoration: const InputDecoration(labelText: 'Observação (opcional)'),
                       onChanged: (v) => _descricao = v,
-                    ),
-                    TextFormField(
-                      initialValue: _total,
-                      enabled: !_enviando,
-                      keyboardType: TextInputType.number,
-                      decoration: const InputDecoration(labelText: 'Quantidade total'),
-                      onChanged: (v) => _total = v,
-                      validator: (v) {
-                        final n = int.tryParse((v ?? '').trim());
-                        if (n == null || n < 0) return 'Informe um inteiro >= 0.';
-                        return null;
-                      },
                     ),
                     TextFormField(
                       initialValue: _faltante,
@@ -240,6 +253,18 @@ class _DialogoFerramentaState extends State<_DialogoFerramenta> {
                         final tot = int.tryParse(_total.trim()) ?? 0;
                         if (falt == null || falt < 0) return 'Informe um inteiro >= 0.';
                         if (falt > tot) return 'Não pode ser maior que o total.';
+                        return null;
+                      },
+                    ),
+                    TextFormField(
+                      initialValue: _total,
+                      enabled: !_enviando,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'Quantidade total'),
+                      onChanged: (v) => _total = v,
+                      validator: (v) {
+                        final n = int.tryParse((v ?? '').trim());
+                        if (n == null || n < 0) return 'Informe um inteiro >= 0.';
                         return null;
                       },
                     ),

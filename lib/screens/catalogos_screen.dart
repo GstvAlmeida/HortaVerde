@@ -26,7 +26,7 @@ class CatalogosScreen extends StatelessWidget {
           title: const Text('Catálogos da Horta'),
           backgroundColor: Theme.of(context).colorScheme.inversePrimary,
           actions: [
-            if (acaoDaConta != null) acaoDaConta!,
+            ?acaoDaConta,
           ],
           bottom: const TabBar(
             tabs: [

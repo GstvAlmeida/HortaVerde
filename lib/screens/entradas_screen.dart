@@ -9,6 +9,9 @@ import '../services/semente_service.dart';
 
 typedef _OpcaoItem = ({int id, String nome});
 
+const _medidasExatas = ['g', 'kg', 'un', 'ml', 'L'];
+const _medidasCaseiras = ['pacote', 'maço', 'colher', 'copo', 'punhado', 'caixa', 'balde'];
+
 class EntradasScreen extends StatelessWidget {
   const EntradasScreen({super.key, this.acaoDaConta});
 
@@ -20,10 +23,10 @@ class EntradasScreen extends StatelessWidget {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Entradas de Estoque'),
+          title: const Text('Estoque: Sementes e Mudas'),
           backgroundColor: Theme.of(context).colorScheme.inversePrimary,
           actions: [
-            if (acaoDaConta != null) acaoDaConta!,
+            ?acaoDaConta,
           ],
           bottom: const TabBar(
             tabs: [
@@ -230,7 +233,7 @@ class _AbaEntradaState extends State<_AbaEntrada> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Text('Não foi possível carregar as entradas.'),
+                  const Text('Não foi possível carregar o estoque.'),
                   TextButton(
                     onPressed: _recarregar,
                     child: const Text('Tentar novamente'),
@@ -241,7 +244,7 @@ class _AbaEntradaState extends State<_AbaEntrada> {
           }
           final lista = snapshot.requireData;
           if (lista.isEmpty) {
-            return const Center(child: Text('Nenhuma entrada registrada.'));
+            return const Center(child: Text('Nenhum item registrado no estoque.'));
           }
           return ListView.builder(
             itemCount: lista.length,
@@ -251,8 +254,10 @@ class _AbaEntradaState extends State<_AbaEntrada> {
                 leading: const Icon(Icons.inventory_2_outlined, color: Colors.green),
                 title: Text(item.nomeItem),
                 subtitle: Text(
-                  'Disponível: ${item.quantidadeDisponivel} / ${item.quantidadeEntrada} ${item.unidadeMedida} • ${item.dataEntrada}',
+                  'Disponível: ${item.quantidadeDisponivel} / ${item.quantidadeEntrada} ${item.unidadeMedida}\n'
+                  'Entrada no estoque: ${item.dataEntrada}',
                 ),
+                isThreeLine: true,
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -262,7 +267,7 @@ class _AbaEntradaState extends State<_AbaEntrada> {
                       icon: const Icon(Icons.edit_outlined),
                     ),
                     IconButton(
-                      tooltip: 'Excluir entrada',
+                      tooltip: 'Excluir registro',
                       onPressed: () => _excluir(item),
                       icon: const Icon(Icons.delete_outline),
                     ),
@@ -274,7 +279,7 @@ class _AbaEntradaState extends State<_AbaEntrada> {
         },
       ),
       floatingActionButton: FloatingActionButton(
-        tooltip: 'Registrar entrada',
+        tooltip: 'Registrar entrada no estoque',
         onPressed: _novaEntrada,
         child: const Icon(Icons.add),
       ),
@@ -304,11 +309,33 @@ class _DialogoNovaEntrada extends StatefulWidget {
 
 class _DialogoNovaEntradaState extends State<_DialogoNovaEntrada> {
   final _form = GlobalKey<FormState>();
+  final _unidadeCtrl = TextEditingController(text: 'g');
   late int _idItem = widget.opcoes.first.id;
   String _qtd = '';
-  String _unidade = 'un';
+  late String _dataEntrada = DateTime.now().toIso8601String().split('T').first;
   bool _enviando = false;
   String? _erro;
+
+  @override
+  void dispose() {
+    _unidadeCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _selecionarData() async {
+    final inicial = DateTime.tryParse(_dataEntrada) ?? DateTime.now();
+    final escolhida = await showDatePicker(
+      context: context,
+      initialDate: inicial,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (escolhida != null && mounted) {
+      setState(() {
+        _dataEntrada = escolhida.toIso8601String().split('T').first;
+      });
+    }
+  }
 
   Future<void> _confirmar() async {
     if (_enviando || !_form.currentState!.validate()) return;
@@ -317,9 +344,13 @@ class _DialogoNovaEntradaState extends State<_DialogoNovaEntrada> {
       _erro = null;
     });
     final qtd = double.parse(_qtd.trim().replaceAll(',', '.'));
-    final hoje = DateTime.now().toIso8601String().split('T').first;
     try {
-      await widget.onSalvar(_idItem, qtd, _unidade.trim(), hoje);
+      await widget.onSalvar(
+        _idItem,
+        qtd,
+        _unidadeCtrl.text.trim(),
+        _dataEntrada.trim(),
+      );
     } catch (_) {
       if (!mounted) return;
       setState(() {
@@ -333,15 +364,19 @@ class _DialogoNovaEntradaState extends State<_DialogoNovaEntrada> {
 
   @override
   Widget build(BuildContext context) {
+    final unidadeAtual = _unidadeCtrl.text.trim();
     return PopScope(
       canPop: !_enviando,
       child: AlertDialog(
         scrollable: true,
-        title: Text(widget.isSemente ? 'Nova entrada de semente' : 'Nova entrada de muda'),
+        title: Text(
+          widget.isSemente ? 'Entrada de semente' : 'Entrada de muda',
+        ),
         content: Form(
           key: _form,
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               DropdownButtonFormField<int>(
                 initialValue: _idItem,
@@ -359,7 +394,7 @@ class _DialogoNovaEntradaState extends State<_DialogoNovaEntrada> {
               TextFormField(
                 enabled: !_enviando,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(labelText: 'Quantidade de entrada'),
+                decoration: const InputDecoration(labelText: 'Quantidade'),
                 onChanged: (v) => _qtd = v,
                 validator: (v) {
                   final n = double.tryParse((v ?? '').trim().replaceAll(',', '.'));
@@ -367,13 +402,58 @@ class _DialogoNovaEntradaState extends State<_DialogoNovaEntrada> {
                   return null;
                 },
               ),
+              const SizedBox(height: 12),
               TextFormField(
-                initialValue: _unidade,
+                controller: _unidadeCtrl,
                 enabled: !_enviando,
-                decoration: const InputDecoration(labelText: 'Unidade de medida (g, kg, un)'),
-                onChanged: (v) => _unidade = v,
+                decoration: const InputDecoration(
+                  labelText: 'Medida exata ou caseira',
+                  hintText: 'Ex.: g, kg, pacote, maço, colher, copo',
+                ),
+                onChanged: (_) => setState(() {}),
                 validator: (v) =>
-                    (v ?? '').trim().isEmpty ? 'Informe a unidade de medida.' : null,
+                    (v ?? '').trim().isEmpty ? 'Informe a medida.' : null,
+              ),
+              const SizedBox(height: 8),
+              const Text('Exatas:', style: TextStyle(fontSize: 12)),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: _medidasExatas
+                    .map((m) => ChoiceChip(
+                          label: Text(m),
+                          selected: unidadeAtual == m,
+                          onSelected: _enviando
+                              ? null
+                              : (_) => setState(() => _unidadeCtrl.text = m),
+                        ))
+                    .toList(),
+              ),
+              const SizedBox(height: 6),
+              const Text('Caseiras:', style: TextStyle(fontSize: 12)),
+              Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: _medidasCaseiras
+                    .map((m) => ChoiceChip(
+                          label: Text(m),
+                          selected: unidadeAtual == m,
+                          onSelected: _enviando
+                              ? null
+                              : (_) => setState(() => _unidadeCtrl.text = m),
+                        ))
+                    .toList(),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                children: [
+                  Expanded(child: Text('Data de entrada: $_dataEntrada')),
+                  TextButton.icon(
+                    onPressed: _enviando ? null : _selecionarData,
+                    icon: const Icon(Icons.calendar_today, size: 16),
+                    label: const Text('Alterar'),
+                  ),
+                ],
               ),
               if (_erro != null)
                 Padding(
@@ -457,7 +537,7 @@ class _DialogoSaldoEntradaState extends State<_DialogoSaldoEntrada> {
                 enabled: !_enviando,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
                 decoration: InputDecoration(
-                  labelText: 'Quantidade disponível (${widget.item.unidadeMedida})',
+                  labelText: 'Disponível no estoque (${widget.item.unidadeMedida})',
                 ),
                 onChanged: (v) => _saldo = v,
                 validator: (v) {

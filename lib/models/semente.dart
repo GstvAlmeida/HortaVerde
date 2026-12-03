@@ -11,7 +11,7 @@ class Semente {
 
   factory Semente.fromJson(Map<String, dynamic> json) {
     return Semente(
-      idSemente: json['id_semente'] as int?,
+      idSemente: json['id_semente'] as int,
       nome: json['nome'] as String,
       descricao: json['descricao'] as String?,
     );

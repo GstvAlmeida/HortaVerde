@@ -1,75 +1,39 @@
 import 'package:flutter/material.dart';
+
 import '../models/semente.dart';
 import '../services/semente_service.dart';
 
 class SementesScreen extends StatefulWidget {
-  const SementesScreen({super.key});
+  const SementesScreen({super.key, this.service, this.acaoDaConta});
+
+  final SementeService? service;
+  final Widget? acaoDaConta;
 
   @override
   State<SementesScreen> createState() => _SementesScreenState();
 }
 
 class _SementesScreenState extends State<SementesScreen> {
-  final _service = SementeService();
-  late Future<List<Semente>> _sementesFuture;
+  late final _service = widget.service ?? SementeService();
+  late Future<List<Semente>> _sementes = _service.listar();
 
-  @override
-  void initState() {
-    super.initState();
-    _carregarSementes();
-  }
-
-  void _carregarSementes() {
+  void _recarregar() {
     setState(() {
-      _sementesFuture = _service.listar();
+      _sementes = _service.listar();
     });
   }
 
-  Future<void> _abrirDialogoCadastro() async {
-    final nomeController = TextEditingController();
-    final descController = TextEditingController();
-
-    await showDialog(
+  Future<void> _abrirDialogo({Semente? semente, bool excluir = false}) async {
+    final alterou = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Nova Semente'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: nomeController,
-              decoration: const InputDecoration(labelText: 'Nome (ex: Alface)'),
-            ),
-            TextField(
-              controller: descController,
-              decoration: const InputDecoration(labelText: 'Descrição'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('Cancelar'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              if (nomeController.text.trim().isEmpty) return;
-
-              await _service.adicionar(
-                Semente(
-                  nome: nomeController.text.trim(),
-                  descricao: descController.text.trim(),
-                ),
-              );
-
-              if (context.mounted) Navigator.pop(context);
-              _carregarSementes();
-            },
-            child: const Text('Salvar'),
-          ),
-        ],
+      barrierDismissible: false,
+      builder: (_) => _DialogoSemente(
+        service: _service,
+        semente: semente,
+        excluir: excluir,
       ),
     );
+    if (alterou == true && mounted) _recarregar();
   }
 
   @override
@@ -78,24 +42,39 @@ class _SementesScreenState extends State<SementesScreen> {
       appBar: AppBar(
         title: const Text('Catálogo de Sementes'),
         backgroundColor: Theme.of(context).colorScheme.inversePrimary,
+        actions: [
+          IconButton(
+            tooltip: 'Atualizar catálogo',
+            onPressed: _recarregar,
+            icon: const Icon(Icons.refresh),
+          ),
+          if (widget.acaoDaConta != null) widget.acaoDaConta!,
+        ],
       ),
       body: FutureBuilder<List<Semente>>(
-        future: _sementesFuture,
+        future: _sementes,
         builder: (context, snapshot) {
           if (snapshot.connectionState == ConnectionState.waiting) {
             return const Center(child: CircularProgressIndicator());
           }
-
           if (snapshot.hasError) {
-            return Center(child: Text('Erro ao carregar: ${snapshot.error}'));
+            return Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Não foi possível carregar as sementes.'),
+                  TextButton(
+                    onPressed: _recarregar,
+                    child: const Text('Tentar novamente'),
+                  ),
+                ],
+              ),
+            );
           }
-
-          final sementes = snapshot.data ?? [];
-
+          final sementes = snapshot.requireData;
           if (sementes.isEmpty) {
             return const Center(child: Text('Nenhuma semente cadastrada.'));
           }
-
           return ListView.builder(
             itemCount: sementes.length,
             itemBuilder: (context, index) {
@@ -104,12 +83,21 @@ class _SementesScreenState extends State<SementesScreen> {
                 leading: const Icon(Icons.eco, color: Colors.green),
                 title: Text(semente.nome),
                 subtitle: Text(semente.descricao ?? 'Sem descrição'),
-                trailing: IconButton(
-                  icon: const Icon(Icons.delete_outline, color: Colors.red),
-                  onPressed: () async {
-                    await _service.remover(semente.idSemente!);
-                    _carregarSementes();
-                  },
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      tooltip: 'Editar ${semente.nome}',
+                      onPressed: () => _abrirDialogo(semente: semente),
+                      icon: const Icon(Icons.edit_outlined),
+                    ),
+                    IconButton(
+                      tooltip: 'Excluir ${semente.nome}',
+                      onPressed: () =>
+                          _abrirDialogo(semente: semente, excluir: true),
+                      icon: const Icon(Icons.delete_outline),
+                    ),
+                  ],
                 ),
               );
             },
@@ -117,8 +105,130 @@ class _SementesScreenState extends State<SementesScreen> {
         },
       ),
       floatingActionButton: FloatingActionButton(
-        onPressed: _abrirDialogoCadastro,
+        tooltip: 'Cadastrar semente',
+        onPressed: () => _abrirDialogo(),
         child: const Icon(Icons.add),
+      ),
+    );
+  }
+}
+
+class _DialogoSemente extends StatefulWidget {
+  const _DialogoSemente({
+    required this.service,
+    required this.semente,
+    required this.excluir,
+  });
+
+  final SementeService service;
+  final Semente? semente;
+  final bool excluir;
+
+  @override
+  State<_DialogoSemente> createState() => _DialogoSementeState();
+}
+
+class _DialogoSementeState extends State<_DialogoSemente> {
+  final _form = GlobalKey<FormState>();
+  late String _nome = widget.semente?.nome ?? '';
+  late String _descricao = widget.semente?.descricao ?? '';
+  bool _enviando = false;
+  String? _erro;
+
+  Future<void> _confirmar() async {
+    if (_enviando) return;
+    if (!widget.excluir && !_form.currentState!.validate()) return;
+    setState(() {
+      _enviando = true;
+      _erro = null;
+    });
+    final semente = widget.semente;
+    final nome = _nome.trim();
+    final descricao = _descricao.trim().isEmpty ? null : _descricao.trim();
+    try {
+      if (widget.excluir) {
+        await widget.service.remover(semente!.idSemente!);
+      } else if (semente == null) {
+        await widget.service.adicionar(
+          Semente(nome: nome, descricao: descricao),
+        );
+      } else {
+        await widget.service.atualizar(semente.idSemente!, nome, descricao);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _enviando = false;
+        _erro = widget.excluir
+            ? 'Não foi possível excluir. Tente novamente.'
+            : 'Não foi possível salvar. Tente novamente.';
+      });
+      return;
+    }
+    if (mounted) Navigator.pop(context, true);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final semente = widget.semente;
+    final titulo = widget.excluir
+        ? 'Excluir semente'
+        : (semente == null ? 'Nova semente' : 'Editar semente');
+    return PopScope(
+      canPop: !_enviando,
+      child: AlertDialog(
+        scrollable: true,
+        title: Text(titulo),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (widget.excluir)
+              Text('Excluir “${semente!.nome}” do catálogo?')
+            else
+              Form(
+                key: _form,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextFormField(
+                      initialValue: semente?.nome,
+                      enabled: !_enviando,
+                      decoration: const InputDecoration(labelText: 'Nome'),
+                      onChanged: (value) => _nome = value,
+                      validator: (value) => (value ?? '').trim().isEmpty
+                          ? 'Informe o nome da semente.'
+                          : null,
+                    ),
+                    TextFormField(
+                      initialValue: semente?.descricao,
+                      enabled: !_enviando,
+                      decoration: const InputDecoration(labelText: 'Descrição'),
+                      onChanged: (value) => _descricao = value,
+                    ),
+                  ],
+                ),
+              ),
+            if (_erro != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                  _erro!,
+                  style: TextStyle(color: Theme.of(context).colorScheme.error),
+                ),
+              ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: _enviando ? null : () => Navigator.pop(context),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: _enviando ? null : _confirmar,
+            child: Text(widget.excluir ? 'Excluir' : 'Salvar'),
+          ),
+        ],
       ),
     );
   }
